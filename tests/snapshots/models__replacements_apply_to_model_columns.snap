@@ -10,7 +10,7 @@ export type Commentable = Post | Video;
 
 export type Membership = { expires_at: Date | null, };
 
-export type Post = { id: number, user_id: number | null, title: string, status: Status, price: number, user?: User | null, comments?: Array<Comment>, comments_count?: number, };
+export type Post = { id: number, user_id: number | null, title: string, status: Status, price: number, user?: User | null, comments?: Array<Comment>, } & ({ user_count?: number, user_exists?: boolean, comments_count?: number, comments_exists?: boolean, });
 
 export type Profile = { id: number, user_id: number, website: `https://${string}`, bio?: string, nickname?: string, };
 
@@ -24,11 +24,11 @@ export type Status = "draft" | "in_review" | "published";
 /**
  * A model whose keys are camelCase.
  */
-export type Tag = { id: number, displayName: string, taggedVideos?: Array<Video>, taggedVideosCount?: number, };
+export type Tag = { id: number, displayName: string, taggedVideos?: Array<Video>, } & ({ taggedVideosCount?: number, taggedVideosExists?: boolean, });
 
 /**
  * A user of the blog.
  */
-export type User = { id: number, uuid: string, name: string, emailAddress: string, settings: Record<string, unknown>, created_at: Date, updated_at: Date | null, posts?: Array<Post>, posts_count?: number, profile?: Profile, roles?: Array<Role & { join: Membership }>, roles_count?: number, };
+export type User = { id: number, uuid: string, name: string, emailAddress: string, settings: Record<string, unknown>, created_at: Date, updated_at: Date | null, posts?: Array<Post>, profile?: Profile, roles?: Array<Role & { join: Membership }>, } & ({ posts_count?: number, posts_exists?: boolean, profile_count?: number, profile_exists?: boolean, roles_count?: number, roles_exists?: boolean, });
 
 export type Video = { id: number, tag_model_id: number, url: string, };

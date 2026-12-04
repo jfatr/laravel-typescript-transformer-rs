@@ -382,7 +382,7 @@ fn option_inner(ty: &Type) -> Option<&Type> {
 // ---------------------------------------------------------------------------------------------
 
 /// The concrete type that stands for `ident` in the registry: each type parameter is
-/// `ts_rs::Dummy`, as ts-rs's own `WithoutGenerics` does.
+/// `ts_rs::Dummy`, as ts-rs's own `WithoutGenerics` does, and each const parameter its default.
 fn concrete(ident: &Ident, generics: &Generics, krate: &Path) -> syn::Result<TokenStream2> {
     if generics.params.is_empty() {
         return Ok(quote!(#ident));
@@ -393,10 +393,15 @@ fn concrete(ident: &Ident, generics: &Generics, krate: &Path) -> syn::Result<Tok
         .map(|param| match param {
             GenericParam::Type(_) => Ok(quote!(#krate::ts_rs::Dummy)),
             GenericParam::Lifetime(_) => Ok(quote!('static)),
-            GenericParam::Const(param) => Err(syn::Error::new_spanned(
-                param,
-                "`#[typescript]` doesn't support const generics",
-            )),
+            GenericParam::Const(param) => match &param.default {
+                Some(default) => Ok(quote!({ #default })),
+                None => Err(syn::Error::new_spanned(
+                    param,
+                    "`#[typescript]` registers a const generic with its default: give it one, or \
+                     derive `TS` without `#[typescript]` and add a concrete type with \
+                     `TypeScriptConfig::add`",
+                )),
+            },
         })
         .collect::<syn::Result<Vec<_>>>()?;
     Ok(quote!(#ident<#(#arguments),*>))
@@ -414,50 +419,51 @@ fn registration(krate: &Path, ty: &TokenStream2, kind: Kind, variants: &[String]
                 module_path: ::core::module_path!(),
                 kind: #krate::TypeKind::#kind,
                 variants: &[#(#variants),*],
+                identity: || ::core::any::type_name::<<#ty as #krate::ts_rs::TS>::WithoutGenerics>(),
                 visit: |collector| collector.__root::<#ty>(),
             }
         }
     }
 }
 
-/// The attributes that make ts-rs derive `TS` through this crate's re-export.
-fn ts_derive(options: &Options, attrs: &[Attribute]) -> TokenStream2 {
+/// Makes ts-rs derive `TS` through this crate's re-export: adds the derive unless the item has
+/// one, and places `attrs`, the item's `#[ts(..)]` attributes, after the derive that introduces
+/// them, as a derive helper must be.
+fn ts_derive(options: &Options, item_attrs: &mut Vec<Attribute>, mut attrs: Vec<Attribute>) {
     let krate = &options.krate;
     let crate_path = LitStr::new(
         &format!("{}::ts_rs", krate.to_token_stream()).replace(' ', ""),
         Span::call_site(),
     );
-    let derives = (!derives_ts(attrs)).then(|| quote!(#[derive(#krate::ts_rs::TS)]));
-    let rename = options
-        .rename
-        .as_ref()
-        .map(|rename| quote!(#[ts(rename = #rename)]));
-    let optional_fields = options
-        .optional_fields
-        .then(|| quote!(#[ts(optional_fields)]));
-    quote! {
-        #derives
-        #[ts(crate = #crate_path)]
-        #rename
-        #optional_fields
+    let mut generated: Vec<Attribute> = vec![parse_quote!(#[ts(crate = #crate_path)])];
+    if let Some(rename) = &options.rename {
+        generated.push(parse_quote!(#[ts(rename = #rename)]));
     }
+    if options.optional_fields {
+        generated.push(parse_quote!(#[ts(optional_fields)]));
+    }
+    generated.append(&mut attrs);
+    let position = if let Some(derive) = item_attrs.iter().position(derives_ts) {
+        derive + 1
+    } else {
+        item_attrs.insert(0, parse_quote!(#[derive(#krate::ts_rs::TS)]));
+        1
+    };
+    item_attrs.splice(position..position, generated);
 }
 
-/// Whether the item already derives `TS`.
-fn derives_ts(attrs: &[Attribute]) -> bool {
-    attrs
-        .iter()
-        .filter(|attr| attr.path().is_ident("derive"))
-        .any(|attr| {
-            attr.parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)
-                .is_ok_and(|paths| {
-                    paths.iter().any(|path| {
-                        path.segments
-                            .last()
-                            .is_some_and(|segment| segment.ident == "TS")
-                    })
+/// Whether `attr` is a derive that includes `TS`.
+fn derives_ts(attr: &Attribute) -> bool {
+    attr.path().is_ident("derive")
+        && attr
+            .parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)
+            .is_ok_and(|paths| {
+                paths.iter().any(|path| {
+                    path.segments
+                        .last()
+                        .is_some_and(|segment| segment.ident == "TS")
                 })
-        })
+            })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -487,11 +493,10 @@ fn expand_struct(options: &Options, mut item: ItemStruct) -> syn::Result<TokenSt
     for field in &mut item.fields {
         rewrite_field(field, krate)?;
     }
-    let derive = ts_derive(options, &item.attrs);
+    ts_derive(options, &mut item.attrs, Vec::new());
     let ty = concrete(&item.ident, &item.generics, krate)?;
     let registration = registration(krate, &ty, Kind::Struct, &[]);
     Ok(quote! {
-        #derive
         #item
         const _: () = { #registration };
     })
@@ -534,14 +539,16 @@ fn expand_enum(options: &Options, mut item: ItemEnum) -> syn::Result<TokenStream
     } else {
         Vec::new()
     };
-    let derive = ts_derive(options, &item.attrs);
     // `#[morph]` serializes the enum untagged, but in an attribute that ts-rs doesn't read.
-    let untagged = has_attribute(&item.attrs, "morph").then(|| quote!(#[ts(untagged)]));
+    let untagged: Vec<Attribute> = if has_attribute(&item.attrs, "morph") {
+        vec![parse_quote!(#[ts(untagged)])]
+    } else {
+        Vec::new()
+    };
+    ts_derive(options, &mut item.attrs, untagged);
     let ty = concrete(&item.ident, &item.generics, krate)?;
     let registration = registration(krate, &ty, Kind::Enum, &variants);
     Ok(quote! {
-        #derive
-        #untagged
         #item
         const _: () = { #registration };
     })
@@ -551,19 +558,20 @@ fn expand_enum(options: &Options, mut item: ItemEnum) -> syn::Result<TokenStream
 // Models
 // ---------------------------------------------------------------------------------------------
 
-/// The relation attributes of laravel-rust's `#[model]`, and whether each holds many models.
-const RELATIONS: &[(&str, Cardinality)] = &[
-    ("belongs_to", Cardinality::One),
-    ("has_one", Cardinality::One),
-    ("morph_one", Cardinality::One),
-    ("has_one_through", Cardinality::One),
-    ("morph_to", Cardinality::One),
-    ("has_many", Cardinality::Many),
-    ("morph_many", Cardinality::Many),
-    ("has_many_through", Cardinality::Many),
-    ("belongs_to_many", Cardinality::Many),
-    ("morph_to_many", Cardinality::Many),
-    ("morphed_by_many", Cardinality::Many),
+/// The relation attributes of laravel-rust's `#[model]`: whether each holds many models, and
+/// whether `with_count` and `with_exists` accept it, which every relation but `#[morph_to]` does.
+const RELATIONS: &[(&str, Cardinality, Countable)] = &[
+    ("belongs_to", Cardinality::One, Countable::Yes),
+    ("has_one", Cardinality::One, Countable::Yes),
+    ("morph_one", Cardinality::One, Countable::Yes),
+    ("has_one_through", Cardinality::One, Countable::Yes),
+    ("morph_to", Cardinality::One, Countable::No),
+    ("has_many", Cardinality::Many, Countable::Yes),
+    ("morph_many", Cardinality::Many, Countable::Yes),
+    ("has_many_through", Cardinality::Many, Countable::Yes),
+    ("belongs_to_many", Cardinality::Many, Countable::Yes),
+    ("morph_to_many", Cardinality::Many, Countable::Yes),
+    ("morphed_by_many", Cardinality::Many, Countable::Yes),
 ];
 
 #[derive(Clone, Copy)]
@@ -572,12 +580,18 @@ enum Cardinality {
     Many,
 }
 
-fn relation(attrs: &[Attribute]) -> Option<Cardinality> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Countable {
+    Yes,
+    No,
+}
+
+fn relation(attrs: &[Attribute]) -> Option<(Cardinality, Countable)> {
     attrs.iter().find_map(|attr| {
         RELATIONS
             .iter()
-            .find(|(name, _)| attr.path().is_ident(name))
-            .map(|(_, cardinality)| *cardinality)
+            .find(|(name, _, _)| attr.path().is_ident(name))
+            .map(|(_, cardinality, countable)| (*cardinality, *countable))
     })
 }
 
@@ -596,42 +610,7 @@ fn expand_model(options: &Options, mut item: ItemStruct) -> syn::Result<TokenStr
         ));
     };
 
-    let mut shadow_fields = Vec::new();
-    for field in &mut fields.named {
-        let options = take_field_options(&mut field.attrs)?;
-        let ts: Vec<Attribute> = ts_attrs(&field.attrs).cloned().collect();
-        // `#[model]` doesn't know `#[ts]`: it only applies to the TypeScript shape.
-        field.attrs.retain(|attr| !attr.path().is_ident("ts"));
-        let serde = serde_field(&field.attrs)?;
-        if options.skip || serde.skip {
-            continue;
-        }
-        let ident = field.ident.clone().expect("named fields have names");
-        let docs: Vec<&Attribute> = docs(&field.attrs).collect();
-        let explicit = options.ty.map(|ty| quote!(#[ts(type = #ty)]));
-
-        if let Some(cardinality) = relation(&field.attrs) {
-            shadow_fields.extend(relation_fields(
-                krate,
-                &ident,
-                &field.ty,
-                cardinality,
-                explicit.as_ref(),
-                &docs,
-                &ts,
-            )?);
-            continue;
-        }
-
-        shadow_fields.push(column_field(
-            krate,
-            field,
-            &serde,
-            explicit.as_ref(),
-            &docs,
-            &ts,
-        ));
-    }
+    let (shadow_fields, aggregate_fields) = model_fields(krate, fields)?;
 
     let ident = &item.ident;
     let shadow = format_ident!("__LaravelTypeScript{}", ident);
@@ -651,7 +630,20 @@ fn expand_model(options: &Options, mut item: ItemStruct) -> syn::Result<TokenStr
     let item_ts: Vec<&Attribute> = ts_attrs(&item.attrs).collect();
     let ty = quote!(#ident);
     let registration = registration(krate, &ty, Kind::Model, &[]);
-    let delegate = delegate(krate, ident, &shadow);
+    let aggregates = aggregates_struct(
+        krate,
+        ident,
+        &crate_path,
+        rename_all.as_ref(),
+        &aggregate_fields,
+    );
+    let delegate = delegate(
+        krate,
+        ident,
+        &shadow,
+        aggregates.as_ref().map(|(name, _)| name),
+    );
+    let aggregates = aggregates.map(|(_, declaration)| declaration);
     let model_item = {
         let mut item = item.clone();
         item.attrs.retain(|attr| !attr.path().is_ident("ts"));
@@ -673,6 +665,8 @@ fn expand_model(options: &Options, mut item: ItemStruct) -> syn::Result<TokenStr
                 #(#shadow_fields,)*
             }
 
+            #aggregates
+
             #delegate
 
             #registration
@@ -680,8 +674,66 @@ fn expand_model(options: &Options, mut item: ItemStruct) -> syn::Result<TokenStr
     })
 }
 
-/// The fields of the TypeScript shape for a relation field: the loaded value under the field's
-/// name and, for a relation to many models, its `_count`.
+/// The fields of a model's TypeScript shape, and the aggregates of its relations, in a type of
+/// their own that the shape intersects: a column may have an aggregate's key, which one object
+/// literal couldn't hold twice.
+fn model_fields(
+    krate: &Path,
+    fields: &mut syn::FieldsNamed,
+) -> syn::Result<(Vec<TokenStream2>, Vec<TokenStream2>)> {
+    let mut shadow_fields = Vec::new();
+    let mut aggregate_fields = Vec::new();
+    for field in &mut fields.named {
+        let options = take_field_options(&mut field.attrs)?;
+        let ts: Vec<Attribute> = ts_attrs(&field.attrs).cloned().collect();
+        // `#[model]` doesn't know `#[ts]`: it only applies to the TypeScript shape.
+        field.attrs.retain(|attr| !attr.path().is_ident("ts"));
+        let serde = serde_field(&field.attrs)?;
+        if options.skip || serde.skip {
+            continue;
+        }
+        let Some(ident) = field.ident.clone() else {
+            unreachable!("the fields of `Fields::Named` always have an identifier")
+        };
+        let docs: Vec<&Attribute> = docs(&field.attrs).collect();
+        let explicit = options.ty.map(|ty| quote!(#[ts(type = #ty)]));
+
+        if let Some((cardinality, countable)) = relation(&field.attrs) {
+            shadow_fields.extend(relation_fields(
+                krate,
+                &ident,
+                &field.ty,
+                cardinality,
+                explicit.as_ref(),
+                &docs,
+                &ts,
+            )?);
+            if countable == Countable::Yes {
+                aggregate_fields.extend(
+                    aggregates(&ident)
+                        .into_iter()
+                        .map(|(name, ty)| quote!(#[ts(optional)] #name: #ty)),
+                );
+            }
+            continue;
+        }
+
+        shadow_fields.push(column_field(
+            krate,
+            field,
+            &ident,
+            &serde,
+            explicit.as_ref(),
+            &docs,
+            &ts,
+        ));
+    }
+
+    Ok((shadow_fields, aggregate_fields))
+}
+
+/// The field of the TypeScript shape for a relation field: the loaded value under the field's
+/// name.
 fn relation_fields(
     krate: &Path,
     ident: &Ident,
@@ -721,15 +773,87 @@ fn relation_fields(
         }
     };
     fields.push(value);
-    if matches!(cardinality, Cardinality::Many) {
-        let count = format_ident!("{}_count", ident);
-        fields.push(quote!(#[ts(optional)] #count: ::core::option::Option<u32>));
-    }
     Ok(fields)
 }
 
-/// `impl TS for Model` that answers as the model's TypeScript shape, `shadow`.
-fn delegate(krate: &Path, ident: &Ident, shadow: &Ident) -> TokenStream2 {
+/// The struct of a model's relation aggregates, `__LaravelTypeScript<Model>Aggregates`, with its
+/// name, or `None` when the model has none.
+fn aggregates_struct(
+    krate: &Path,
+    model: &Ident,
+    crate_path: &LitStr,
+    rename_all: Option<&TokenStream2>,
+    fields: &[TokenStream2],
+) -> Option<(Ident, TokenStream2)> {
+    if fields.is_empty() {
+        return None;
+    }
+    let name = format_ident!("__LaravelTypeScript{}Aggregates", model);
+    let declaration = quote! {
+        #[derive(#krate::ts_rs::TS)]
+        #[ts(crate = #crate_path)]
+        #rename_all
+        #[allow(dead_code, non_camel_case_types)]
+        struct #name {
+            #(#fields,)*
+        }
+    };
+    Some((name, declaration))
+}
+
+/// The aggregates that laravel-rust serializes beside a relation that `with_count` and
+/// `with_exists` accept: `<relation>_count` and `<relation>_exists`, with their types.
+fn aggregates(relation: &Ident) -> [(Ident, TokenStream2); 2] {
+    [
+        (
+            format_ident!("{}_count", relation),
+            quote!(::core::option::Option<u32>),
+        ),
+        (
+            format_ident!("{}_exists", relation),
+            quote!(::core::option::Option<bool>),
+        ),
+    ]
+}
+
+/// `impl TS for Model` that answers as the model's TypeScript shape, `shadow`, intersected with
+/// its relations' `aggregates` when it has any: `{ .. } & ({ .. })`, parenthesized so that ts-rs
+/// doesn't merge the two literals when it inlines the model.
+fn delegate(
+    krate: &Path,
+    ident: &Ident,
+    shadow: &Ident,
+    aggregates: Option<&Ident>,
+) -> TokenStream2 {
+    let ts = quote!(#krate::ts_rs::TS);
+    let (inline, inline_flattened, decl, decl_concrete, visit_aggregates) = match aggregates {
+        Some(aggregates) => (
+            quote!(::std::format!(
+                "{} & ({})",
+                <#shadow as #ts>::inline(cfg),
+                <#aggregates as #ts>::inline(cfg)
+            )),
+            quote!(::std::format!(
+                "{} & ({})",
+                <#shadow as #ts>::inline_flattened(cfg),
+                <#aggregates as #ts>::inline(cfg)
+            )),
+            quote!(::std::format!(
+                "type {} = {};",
+                <#shadow as #ts>::name(cfg),
+                <Self as #ts>::inline(cfg)
+            )),
+            quote!(<Self as #ts>::decl(cfg)),
+            quote!(<#aggregates as #ts>::visit_dependencies(visitor);),
+        ),
+        None => (
+            quote!(<#shadow as #ts>::inline(cfg)),
+            quote!(<#shadow as #ts>::inline_flattened(cfg)),
+            quote!(<#shadow as #ts>::decl(cfg)),
+            quote!(<#shadow as #ts>::decl_concrete(cfg)),
+            quote!(),
+        ),
+    };
     quote! {
         impl #krate::ts_rs::TS for #ident {
             type WithoutGenerics = Self;
@@ -744,11 +868,11 @@ fn delegate(krate: &Path, ident: &Ident, shadow: &Ident) -> TokenStream2 {
             }
 
             fn decl(cfg: &#krate::ts_rs::Config) -> ::std::string::String {
-                <#shadow as #krate::ts_rs::TS>::decl(cfg)
+                #decl
             }
 
             fn decl_concrete(cfg: &#krate::ts_rs::Config) -> ::std::string::String {
-                <#shadow as #krate::ts_rs::TS>::decl_concrete(cfg)
+                #decl_concrete
             }
 
             fn name(cfg: &#krate::ts_rs::Config) -> ::std::string::String {
@@ -756,11 +880,11 @@ fn delegate(krate: &Path, ident: &Ident, shadow: &Ident) -> TokenStream2 {
             }
 
             fn inline(cfg: &#krate::ts_rs::Config) -> ::std::string::String {
-                <#shadow as #krate::ts_rs::TS>::inline(cfg)
+                #inline
             }
 
             fn inline_flattened(cfg: &#krate::ts_rs::Config) -> ::std::string::String {
-                <#shadow as #krate::ts_rs::TS>::inline_flattened(cfg)
+                #inline_flattened
             }
 
             fn visit_dependencies(visitor: &mut impl #krate::ts_rs::TypeVisitor)
@@ -768,6 +892,7 @@ fn delegate(krate: &Path, ident: &Ident, shadow: &Ident) -> TokenStream2 {
                 Self: 'static,
             {
                 <#shadow as #krate::ts_rs::TS>::visit_dependencies(visitor);
+                #visit_aggregates
             }
 
             fn visit_generics(visitor: &mut impl #krate::ts_rs::TypeVisitor)
@@ -788,12 +913,12 @@ fn delegate(krate: &Path, ident: &Ident, shadow: &Ident) -> TokenStream2 {
 fn column_field(
     krate: &Path,
     field: &Field,
+    ident: &Ident,
     serde: &SerdeField,
     explicit: Option<&TokenStream2>,
     docs: &[&Attribute],
     ts: &[Attribute],
 ) -> TokenStream2 {
-    let ident = &field.ident;
     let mut ty = substitute(&field.ty, krate).unwrap_or_else(|| field.ty.clone());
     let mut attrs: Vec<TokenStream2> = Vec::new();
     if let Some(rename) = &serde.rename {

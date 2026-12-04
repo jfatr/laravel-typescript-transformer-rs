@@ -93,14 +93,14 @@ laravel typescript:transform    # or: cargo run -- typescript:transform
 
 export type Membership = { expires_at: string | null, };
 
-export type Post = { id: number, user_id: number | null, title: string, status: Status, price: string, user?: User | null, comments?: Array<Comment>, comments_count?: number, };
+export type Post = { id: number, user_id: number | null, title: string, status: Status, price: string, user?: User | null, comments?: Array<Comment>, } & ({ user_count?: number, user_exists?: boolean, comments_count?: number, comments_exists?: boolean, });
 
 /**
  * The state of a post.
  */
 export type Status = "draft" | "in_review" | "published";
 
-export type User = { id: number, emailAddress: string, created_at: string, roles?: Array<Role & { join: Membership }>, roles_count?: number, };
+export type User = { id: number, emailAddress: string, created_at: string, roles?: Array<Role & { join: Membership }>, } & ({ roles_count?: number, roles_exists?: boolean, });
 ```
 
 Each type is one line, as ts-rs writes it. Configure a [formatter](#configuration), such as oxfmt or
@@ -119,21 +119,30 @@ The generated type is the JSON that the value serializes to.
 | `#[serde(skip)]` (a `PasswordHash`, an `Encrypted`, ...) | left out |
 | `#[serde(rename = "..")]`, the model's `#[serde(rename_all = "..")]` | renamed, relations and their counts included |
 | `#[serde(skip_serializing_if = "Option::is_none")]` | `name?: T` (any other predicate: `name?: T \| null`, or `name?: T` for a non-`Option`) |
-| `#[belongs_to]`, `#[has_one]`, `#[morph_one]`, `#[has_one_through]`, `#[morph_to]` of `M` | `name?: M` (`name?: M \| null` for `Option<M>`) |
-| `#[has_many]`, `#[morph_many]`, `#[has_many_through]` of `M` | `name?: Array<M>`, `name_count?: number` |
-| `#[belongs_to_many]`, `#[morph_to_many]`, `#[morphed_by_many]` of `M` with join row `J` | `name?: Array<M & { join: J }>`, `name_count?: number` |
+| `#[belongs_to]`, `#[has_one]`, `#[morph_one]`, `#[has_one_through]` of `M` | `name?: M` (`name?: M \| null` for `Option<M>`), `name_count?: number`, `name_exists?: boolean` |
+| `#[morph_to]` of `M` | `name?: M` (`name?: M \| null` for `Option<M>`) |
+| `#[has_many]`, `#[morph_many]`, `#[has_many_through]` of `M` | `name?: Array<M>`, `name_count?: number`, `name_exists?: boolean` |
+| `#[belongs_to_many]`, `#[morph_to_many]`, `#[morphed_by_many]` of `M` with join row `J` | `name?: Array<M & { join: J }>`, `name_count?: number`, `name_exists?: boolean` |
 | `MorphType<E>` | `string` |
 | a `db::Json` struct, `Json<T>` | its own type, `T` |
 
-A relation is optional because the model holds it only once it's loaded (`with`, `load`), and its
-`_count` only after `with_count`.
+A relation is optional because the model holds it only once it's loaded (`with`, `load`), its
+`_count` only after `with_count` and its `_exists` only after `with_exists`, which accept every
+relation but `#[morph_to]`. The aggregates are a second object that the model's type intersects,
+`{ .. } & ({ posts_count?: number, .. })`, so a column may have an aggregate's name. The keys of `with_sum`, `with_max`, ... depend on the query, not the
+model, and aren't typed.
+
+As in ts-rs, `#[serde(serialize_with = "..")]` and `#[serde(with = "..")]` aren't read: the field keeps its
+Rust type. Give such a column the type of what it serializes to, with `#[typescript(type = "..")]`.
 
 **Everything else.** On any other struct or enum, `#[typescript]` derives
 [ts-rs](https://docs.rs/ts-rs)'s `TS`, which reads serde's attributes (`rename`, `rename_all`, `tag`,
 `content`, `untagged`, `flatten`, `skip`, ...) and `#[ts(..)]` attributes. That covers
 `laravel::Enum` columns (a union of strings), `laravel::Newtype` (its field's type), `#[join_row]`s,
 `#[morph]` enums (an untagged union of their models), request and response structs, and generics
-(`type Page<T> = ..`). Write `#[typescript]` above `#[join_row]` and `#[morph]` too.
+(`type Page<T> = ..`; a const generic needs a default, the type is declared for it, and a field
+with another const argument needs `#[ts(inline)]`). Write
+`#[typescript]` above `#[join_row]` and `#[morph]` too.
 
 **Laravel types.** A field whose type is one of laravel-rust's string-serialized types — `Timestamp`,
 `Zoned`, `DateTime`, `Date`, `Time`, `Span`, `SignedDuration`, `Decimal`, `Uuid` or `Ulid` — takes its
@@ -186,7 +195,7 @@ config.set(
 | --- | --- | --- |
 | `output_file` | `resources/types/generated.d.ts` | relative to the working directory; `TYPESCRIPT_TRANSFORMER_OUTPUT_FILE` sets it too |
 | `auto_discover_types` | every `#[typescript]` type of the binary | module paths; a module covers its submodules |
-| `replace` | the Laravel types above → `string` | a replaced collected type isn't declared |
+| `replace` | the Laravel types above → `string` | replaces type references, not property names or generic parameters; a replaced collected type isn't declared |
 | `transformer` | none | run in order; the first that returns a declaration wins |
 | `native_enums` | `false` | `export enum Status { Draft = "draft", .. }` for enums of unit variants |
 | `writer` | `Writer::Module` (`export type ..`) | `Writer::Namespace("App")`: `declare namespace App { .. }` |
@@ -287,7 +296,7 @@ The comparison is with the PHP package's v2 configuration (`config/typescript-tr
 | Data objects | `DtoTransformer`, laravel-data | ✓ any struct |
 | Spatie enums and states | `SpatieEnumTransformer`, `SpatieStateTransformer` | — (PHP libraries; Rust enums cover them) |
 | Custom transformers | ✓ classes in `transformers` | ✓ `Transformer` trait; global, not per class (`#[TypeScriptTransformer]`) |
-| Eloquent / laravel-rust models | — (through laravel-data) | ✓ columns, casts, relations, counts, serde renames |
+| Eloquent / laravel-rust models | — (through laravel-data) | ✓ columns, casts, relations, counts and existence, serde renames |
 | `default_type_replacements` | ✓ by class | ✓ `replace`: laravel-rust's string types, or any collected type by TypeScript name |
 | Unknown types | `any` | compile error until the type implements `TS`; used types are always written |
 | `output_file` | `resource_path('types/generated.d.ts')` | ✓ `resources/types/generated.d.ts`, or `TYPESCRIPT_TRANSFORMER_OUTPUT_FILE` |
@@ -297,7 +306,7 @@ The comparison is with the PHP package's v2 configuration (`config/typescript-tr
 | `transform_null_to_optional` | ✓ globally | ~ per type, `#[typescript(optional_fields)]` |
 | Pretty-printed output | ✓ | — one line per type; use the formatter |
 | `typescript:transform` | `--path`, `--output`, `--format` | ✓ `--path` (a module), `--output`, `--format` (formats by default), `--no-format` |
-| Relation aggregates other than counts (`_exists`, `_sum_*`) | — | — not typed |
+| Relation aggregates other than counts and existence (`_sum_*`, `_max_*`, ...) | — | — not typed |
 
 ## Development
 

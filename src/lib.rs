@@ -34,7 +34,8 @@
 //!
 //! ```ts
 //! export type Post = { id: number, title: string, status: Status, published_at: string | null,
-//!     user?: User, comments?: Array<Comment>, comments_count?: number, };
+//!     user?: User, comments?: Array<Comment>, } & ({ user_count?: number,
+//!     user_exists?: boolean, comments_count?: number, comments_exists?: boolean, });
 //! export type Status = "draft" | "published";
 //! ```
 
@@ -67,7 +68,9 @@ pub use ts_rs;
 /// - On a laravel-rust `#[model]`, write it **above** `#[model]`. The TypeScript type has the
 ///   model's serialized fields: each column, with its serde `rename`, `skip` and
 ///   `skip_serializing_if`, and each relation as an optional field, as the model serializes it
-///   once loaded. A relation to many models also gets its optional `<relation>_count`.
+///   once loaded. A relation that `with_count` accepts, every one but `#[morph_to]`, also gets
+///   its optional `<relation>_count` and `<relation>_exists`, in a second object that the
+///   model's type intersects.
 /// - On any other struct or enum, including a `laravel::Enum`, a `laravel::Newtype`, a
 ///   `#[join_row]` or a `#[morph]` enum (again, above their attribute), it derives
 ///   `ts_rs::TS`, which reads serde's attributes (`rename_all`, `tag`, `untagged`, ...) and

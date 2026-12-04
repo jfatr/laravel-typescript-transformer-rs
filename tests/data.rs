@@ -92,6 +92,13 @@ mod app {
         #[typescript(rename = "Point")]
         #[derive(serde::Serialize)]
         pub struct Coordinates(pub f64, pub f64);
+
+        /// A const generic registers with its default.
+        #[typescript]
+        #[derive(Debug)]
+        pub struct Bits<const N: usize = 2> {
+            pub values: [bool; N],
+        }
     }
 
     pub mod conflict {
@@ -229,4 +236,33 @@ fn discovery_matches_whole_module_segments() {
         rendered,
         format!("{}\n", laravel_typescript_transformer::HEADER)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_write_keeps_the_previous_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = std::env::temp_dir().join(format!("ltt-atomic-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("generated.d.ts");
+    std::fs::write(&path, "previous").unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // A privileged user, such as root in a container, writes into a read-only directory anyway.
+    if std::fs::File::create(directory.join("probe")).is_ok() {
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+        eprintln!("skipped: a read-only directory doesn't stop this user from writing");
+        return;
+    }
+
+    let written = TypeScriptTransformer::new(config()).write_to(&path);
+
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let previous = std::fs::read_to_string(&path).unwrap();
+    let leftovers = std::fs::read_dir(&directory).unwrap().count();
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert!(written.is_err());
+    assert_eq!(previous, "previous");
+    assert_eq!(leftovers, 1);
 }

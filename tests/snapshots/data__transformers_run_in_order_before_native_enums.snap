@@ -9,6 +9,11 @@ expression: render(config().transformer(Kinds))
  */
 export type Author = "other"; // -
 
+/**
+ * A const generic registers with its default.
+ */
+export type Bits = "struct"; // data::app::data
+
 export type Email = "struct"; // data::app::data
 
 export type Event = "enum"; // data::app::data

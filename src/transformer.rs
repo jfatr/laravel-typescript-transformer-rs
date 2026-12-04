@@ -50,18 +50,39 @@ impl TypeDefinition {
             .1
             .trim()
             .strip_suffix(';')?;
-        let values: Vec<&str> = body.split(" | ").map(str::trim).collect();
+        let values = string_literals(body)?;
         if values.len() != self.variants.len() {
             return None;
         }
-        self.variants
-            .iter()
-            .zip(values)
-            .map(|(variant, value)| {
-                let value = value.strip_prefix('"')?.strip_suffix('"')?;
-                Some((*variant, value.to_owned()))
-            })
-            .collect()
+        Some(
+            self.variants
+                .iter()
+                .zip(values)
+                .map(|(variant, value)| (*variant, value.to_owned()))
+                .collect(),
+        )
+    }
+}
+
+/// The contents of the string literals of a union such as `"a" | "b | c"`, as written between
+/// the quotes. `None` when the union has another member.
+fn string_literals(union: &str) -> Option<Vec<&str>> {
+    let mut values = Vec::new();
+    let mut rest = union.trim_start();
+    loop {
+        let literal = rest.strip_prefix('"')?;
+        let mut escaped = false;
+        let end = literal.char_indices().find_map(|(index, character)| {
+            let closes = character == '"' && !escaped;
+            escaped = character == '\\' && !escaped;
+            closes.then_some(index)
+        })?;
+        values.push(&literal[..end]);
+        rest = literal[end + 1..].trim_start();
+        if rest.is_empty() {
+            return Some(values);
+        }
+        rest = rest.strip_prefix('|')?.trim_start();
     }
 }
 
@@ -106,5 +127,19 @@ impl Transformer for NativeEnumTransformer {
             .map(|(variant, value)| format!("{variant} = \"{value}\""))
             .collect();
         Some(format!("enum {} {{ {} }}", ty.name, members.join(", ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::string_literals;
+
+    #[test]
+    fn reads_the_literals_of_a_union() {
+        assert_eq!(
+            string_literals(r#""read | write" | "say \"hi\"" | "none""#),
+            Some(vec!["read | write", r#"say \"hi\""#, "none"])
+        );
+        assert_eq!(string_literals(r#""a" | number"#), None);
     }
 }

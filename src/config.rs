@@ -134,6 +134,9 @@ impl TypeScriptConfig {
 
     /// Collects `T` too, for a type that `#[typescript]` can't mark, such as one that derives
     /// `ts_rs::TS` in another crate.
+    ///
+    /// `T` needs a declaration of its own: adding a type such as `String` or `Vec<T>` makes
+    /// [`TypeScriptTransformer::transform`](crate::TypeScriptTransformer::transform) fail.
     #[must_use]
     pub fn add<T: TS + 'static>(mut self) -> Self {
         self.extra_types.push(add_type::<T>);

@@ -9,6 +9,11 @@ expression: render(config())
  */
 export type Author = { name: string, };
 
+/**
+ * A const generic registers with its default.
+ */
+export type Bits = { values: [boolean, boolean], };
+
 export type Email = string;
 
 export type Event = { "type": "created", at: string, } | { "type": "renamed", from: string, to: string, } | { "type": "deleted" };

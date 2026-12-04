@@ -1,7 +1,9 @@
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::config::{TypeScriptConfig, Writer};
 use crate::registry::{Collector, registrations};
@@ -69,7 +71,8 @@ impl TypeScriptTransformer {
     ///
     /// # Errors
     ///
-    /// Fails when two collected Rust types have the same TypeScript name.
+    /// Fails when two collected Rust types have the same TypeScript name, and when a type added
+    /// with [`TypeScriptConfig::add`] has no declaration of its own, such as `String`.
     pub fn transform(&self) -> laravel::Result<Vec<TransformedType>> {
         let cfg = ts_rs::Config::new().with_large_int(self.config.large_int.clone());
         let mut collector = Collector::new(&cfg);
@@ -81,11 +84,14 @@ impl TypeScriptTransformer {
         for add in &self.config.extra_types {
             add(&mut collector);
         }
+        if !collector.errors.is_empty() {
+            return Err(laravel::Error::msg(collector.errors.join("; ")));
+        }
         if !collector.conflicts.is_empty() {
             collector.conflicts.sort();
             collector.conflicts.dedup();
             return Err(laravel::Error::msg(format!(
-                "every TypeScript type needs its own name: {}. Rename one with `#[typescript(rename = \"..\")]`",
+                "every TypeScript type needs its own name: {}",
                 collector.conflicts.join("; ")
             )));
         }
@@ -101,9 +107,15 @@ impl TypeScriptTransformer {
                     rust_name: collected.rust_name,
                     kind: collected.kind,
                     module_path: collected.module_path,
-                    declaration: replace_identifiers(&collected.declaration, |ident| {
-                        replacements.get(ident).map(String::as_str)
-                    }),
+                    declaration: {
+                        let generics = declared_generics(&collected.declaration);
+                        replace_identifiers(&collected.declaration, |ident| {
+                            if generics.contains(&ident) {
+                                return None;
+                            }
+                            replacements.get(ident).map(String::as_str)
+                        })
+                    },
                     variants: collected.variants,
                 };
                 let declaration = self
@@ -142,7 +154,8 @@ impl TypeScriptTransformer {
         self.write_to(self.config.output_path())
     }
 
-    /// Writes the TypeScript file to `path`, creating its directory.
+    /// Writes the TypeScript file to `path`, creating its directory. The previous file stays as
+    /// it was until the new one is complete.
     ///
     /// # Errors
     ///
@@ -158,7 +171,7 @@ impl TypeScriptTransformer {
                 laravel::Error::from(error).context(format!("creating `{}`", directory.display()))
             })?;
         }
-        fs::write(path, contents).map_err(|error| {
+        write_atomically(path, contents.as_bytes()).map_err(|error| {
             laravel::Error::from(error).context(format!("writing `{}`", path.display()))
         })?;
         Ok(Written {
@@ -238,17 +251,131 @@ fn render(writer: &Writer, types: &[TransformedType]) -> String {
     out
 }
 
-/// Replaces each identifier of `typescript` outside string literals and comments with the
-/// replacement that `replacement` returns for it.
+/// Writes `contents` to a temporary file beside `path`, then renames it over `path`, so a
+/// failed write leaves the previous file whole. The new file has the previous one's
+/// permissions from the moment it's created.
+fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    static TEMPORARIES: AtomicU64 = AtomicU64::new(0);
+
+    let permissions = match fs::metadata(path) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let file_name = path.file_name().map_or_else(
+        || "generated".into(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let temporary = path.with_file_name(format!(
+        ".{file_name}.{}.{}.tmp",
+        std::process::id(),
+        TEMPORARIES.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = create_temporary(&temporary, permissions.as_ref())
+        .and_then(|mut file| {
+            if let Some(permissions) = permissions {
+                file.set_permissions(permissions)?;
+            }
+            file.write_all(contents)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&temporary, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
+}
+
+/// Creates the temporary file, no more readable than `permissions` allow. A file already at
+/// its unique path is the leftover of a run that died, which it replaces.
+fn create_temporary(
+    path: &Path,
+    permissions: Option<&fs::Permissions>,
+) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if let Some(permissions) = permissions {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        options.mode(permissions.mode() & 0o777);
+    }
+    #[cfg(not(unix))]
+    let _ = permissions;
+    match options.open(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            fs::remove_file(path)?;
+            options.open(path)
+        }
+        opened => opened,
+    }
+}
+
+/// The names of the generic parameters that a ts-rs declaration such as
+/// `type Page<T, U = string> = ..` binds: `T` and `U`.
+fn declared_generics(declaration: &str) -> Vec<&str> {
+    let Some(header) = declaration.trim_start().strip_prefix("type ") else {
+        return Vec::new();
+    };
+    let Some(open) = header.find(['<', '=']) else {
+        return Vec::new();
+    };
+    if !header[open..].starts_with('<') {
+        return Vec::new();
+    }
+    let mut generics = Vec::new();
+    let mut depth = 0usize;
+    let mut expecting_name = true;
+    let mut chars = header[open..].char_indices().peekable();
+    while let Some((index, character)) = chars.next() {
+        match character {
+            '<' => {
+                depth += 1;
+                if depth == 1 {
+                    expecting_name = true;
+                }
+            }
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            ',' if depth == 1 => expecting_name = true,
+            character if depth == 1 && expecting_name && is_identifier_start(character) => {
+                let start = open + index;
+                let mut end = start + character.len_utf8();
+                while let Some(&(next_index, next)) = chars.peek() {
+                    if !is_identifier_part(next) {
+                        break;
+                    }
+                    end = open + next_index + next.len_utf8();
+                    chars.next();
+                }
+                generics.push(&header[start..end]);
+                expecting_name = false;
+            }
+            _ => {}
+        }
+    }
+    generics
+}
+
+/// Replaces each type reference of `typescript` with the replacement that `replacement` returns
+/// for its identifier. Identifiers in string literals and comments, and property and parameter
+/// names, which start a member (after `{`, `,`, `;`, `(` or `readonly`) and are followed by `:` or
+/// `?:`, are names rather than types and stay.
 pub(crate) fn replace_identifiers<'a>(
     typescript: &str,
     replacement: impl Fn(&str) -> Option<&'a str>,
 ) -> String {
     let mut out = String::with_capacity(typescript.len());
     let mut chars = typescript.char_indices().peekable();
+    // The last token before the current one, outside whitespace and comments.
+    let mut previous = Token::Start;
     while let Some((start, character)) = chars.next() {
         match character {
             '"' | '\'' | '`' => {
+                previous = Token::Other;
                 out.push(character);
                 while let Some((_, next)) = chars.next() {
                     out.push(next);
@@ -285,12 +412,46 @@ pub(crate) fn replace_identifiers<'a>(
                     chars.next();
                 }
                 let ident = &typescript[start..end];
-                out.push_str(replacement(ident).unwrap_or(ident));
+                let rest = typescript[end..].trim_start();
+                let member = matches!(previous, Token::Start | Token::Opens | Token::Readonly)
+                    && (rest.starts_with(':') || rest.starts_with("?:"));
+                if member {
+                    out.push_str(ident);
+                } else {
+                    out.push_str(replacement(ident).unwrap_or(ident));
+                }
+                previous = if ident == "readonly" {
+                    Token::Readonly
+                } else {
+                    Token::Other
+                };
             }
-            character => out.push(character),
+            character => {
+                if !character.is_whitespace() {
+                    previous = if matches!(character, '{' | ',' | ';' | '(') {
+                        Token::Opens
+                    } else {
+                        Token::Other
+                    };
+                }
+                out.push(character);
+            }
         }
     }
     out
+}
+
+/// A token of [`replace_identifiers`], as far as telling a member's name from a type goes.
+#[derive(Clone, Copy)]
+enum Token {
+    /// Nothing yet.
+    Start,
+    /// `{`, `,`, `;` or `(`, after which a member or a parameter starts.
+    Opens,
+    /// `readonly`, which a member's name may follow.
+    Readonly,
+    /// Anything else, such as the `?` of a conditional type.
+    Other,
 }
 
 fn is_identifier_start(character: char) -> bool {
@@ -303,7 +464,7 @@ fn is_identifier_part(character: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::replace_identifiers;
+    use super::{declared_generics, replace_identifiers};
 
     #[test]
     fn replaces_identifiers_outside_strings_and_comments() {
@@ -314,6 +475,42 @@ mod tests {
         assert_eq!(
             replaced,
             "/** Money is cash */ type A = { a: string, b: \"Money\", c: Array<string>, d: MoneyBag, };"
+        );
+    }
+
+    #[test]
+    fn keeps_property_names() {
+        let replaced = replace_identifiers("type A = { Money: Money, Money?: Money, };", |ident| {
+            (ident == "Money").then_some("string")
+        });
+        assert_eq!(replaced, "type A = { Money: string, Money?: string, };");
+    }
+
+    #[test]
+    fn replaces_types_in_conditional_branches_and_functions() {
+        let replaced = replace_identifiers(
+            "type A = { f: (Money: Money) => Money, c: T extends X ? Money : never, readonly Money: Money, };",
+            |ident| (ident == "Money").then_some("string"),
+        );
+        assert_eq!(
+            replaced,
+            "type A = { f: (Money: string) => string, c: T extends X ? string : never, readonly Money: string, };"
+        );
+    }
+
+    #[test]
+    fn reads_the_declared_generics() {
+        assert_eq!(
+            declared_generics("type Page<T> = { items: Array<T>, };"),
+            ["T"]
+        );
+        assert_eq!(
+            declared_generics("type Pair<A, B = Array<string>> = [A, B];"),
+            ["A", "B"]
+        );
+        assert_eq!(
+            declared_generics("type Status = \"a\" | \"b\";"),
+            Vec::<&str>::new()
         );
     }
 }
