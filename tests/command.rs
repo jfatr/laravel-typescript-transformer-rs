@@ -132,8 +132,42 @@ async fn options_override_the_path_and_the_output() {
 }
 
 #[tokio::test]
-async fn a_failing_formatter_fails_the_command() {
+async fn the_configured_formatter_runs_by_default() {
     let dir = temp_dir("formatter");
+    let output = dir.join("formatted.d.ts");
+    // `sh -c` gets the file's path as `$0`.
+    let app = application(
+        Some(TypeScriptConfig::default().output_file(&output).formatter([
+            "sh",
+            "-c",
+            "printf '// formatted\\n' >> \"$0\"",
+        ])),
+        Env::default(),
+    );
+
+    app.command("typescript:transform")
+        .await
+        .assert_successful();
+    assert!(
+        std::fs::read_to_string(&output)
+            .unwrap()
+            .ends_with("// formatted\n")
+    );
+
+    app.command("typescript:transform --no-format")
+        .await
+        .assert_successful();
+    assert!(
+        !std::fs::read_to_string(&output)
+            .unwrap()
+            .contains("// formatted")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_failing_formatter_fails_the_command() {
+    let dir = temp_dir("failing-formatter");
     let output = dir.join("formatted.d.ts");
     let app = application(
         Some(
@@ -146,10 +180,30 @@ async fn a_failing_formatter_fails_the_command() {
 
     app.command("typescript:transform")
         .await
-        .assert_successful();
-    app.command("typescript:transform --format")
-        .await
         .assert_failed()
         .assert_error_output_contains("the formatter `false` failed");
+    assert!(
+        output.exists(),
+        "the file is written before the formatter runs"
+    );
+    app.command("typescript:transform --no-format")
+        .await
+        .assert_successful();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn format_without_a_formatter_warns() {
+    let dir = temp_dir("no-formatter");
+    let output = dir.join("plain.d.ts");
+    let app = application(
+        Some(TypeScriptConfig::default().output_file(&output)),
+        Env::default(),
+    );
+
+    app.command("typescript:transform --format")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("No formatter is configured");
     std::fs::remove_dir_all(dir).unwrap();
 }

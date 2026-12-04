@@ -103,8 +103,8 @@ export type Status = "draft" | "in_review" | "published";
 export type User = { id: number, emailAddress: string, created_at: string, roles?: Array<Role & { join: Membership }>, roles_count?: number, };
 ```
 
-Each type is one line, as ts-rs writes it. Configure a [formatter](#configuration) such as Prettier to
-spread them out.
+Each type is one line, as ts-rs writes it. Configure a [formatter](#configuration), such as oxfmt or
+Prettier, and the command runs it on the file after every write.
 
 ## What a type looks like
 
@@ -177,7 +177,7 @@ config.set(
         .transformer(BrandedIds)                            // transformers
         .native_enums(true)                                 // transform_to_native_enums
         .writer(Writer::Namespace("App".to_owned()))        // writer
-        .formatter(["npx", "prettier", "--write"])          // formatter
+        .formatter(["npx", "oxfmt"])                        // formatter, run after every write
         .add::<other_crate::Money>(),                       // a type that derives `TS` elsewhere
 );
 ```
@@ -190,7 +190,7 @@ config.set(
 | `transformer` | none | run in order; the first that returns a declaration wins |
 | `native_enums` | `false` | `export enum Status { Draft = "draft", .. }` for enums of unit variants |
 | `writer` | `Writer::Module` (`export type ..`) | `Writer::Namespace("App")`: `declare namespace App { .. }` |
-| `formatter` | none | a command; the file's path is its last argument |
+| `formatter` | none | a command, such as `["npx", "oxfmt"]` or `["npx", "prettier", "--write"]`; the file's path is its last argument. The command runs it after every write |
 | `large_int` | `number` | the type of `i64`, `u64`, `i128`, `u128` |
 
 A transformer receives each collected type — its TypeScript name, Rust name, kind (`Model`, `Enum`,
@@ -215,11 +215,17 @@ impl Transformer for BrandedIds {
 ### The command
 
 ```text
-typescript:transform [--path <MODULE>] [--output <FILE>] [--format]
+typescript:transform [--path <MODULE>] [--output <FILE>] [--no-format]
 ```
 
-`--path` collects the types of one module (`app::models`), `--output` writes another file, and
-`--format` runs the formatter. It prints a table of the Rust types and their TypeScript names, then
+`--path` collects the types of one module (`app::models`) and `--output` writes another file. When a
+formatter is configured, the command runs it on the written file; `--no-format` skips it, and a
+formatter that fails fails the command (the file is already written). `--format`, the PHP package's
+flag, is accepted and only warns when no formatter is configured. To chain tools, wrap them in a
+shell, which gets the file's path as `$0`:
+`.formatter(["sh", "-c", "npx oxfmt \"$0\" && npx oxlint --fix \"$0\""])`.
+
+It prints a table of the Rust types and their TypeScript names, then
 `Transformed N Rust types to TypeScript in <file>`. Two types with one TypeScript name fail the command
 and name both.
 
@@ -287,10 +293,10 @@ The comparison is with the PHP package's v2 configuration (`config/typescript-tr
 | `output_file` | `resource_path('types/generated.d.ts')` | ✓ `resources/types/generated.d.ts`, or `TYPESCRIPT_TRANSFORMER_OUTPUT_FILE` |
 | `TypeDefinitionWriter` | one namespace per PHP namespace | ~ `Writer::Namespace`: one namespace for every type |
 | `ModuleWriter` | ✓ | ✓ `Writer::Module` (default) |
-| `formatter` | Prettier, ESLint classes | ✓ any command |
+| `formatter` | Prettier, ESLint classes, run with `--format` | ✓ any command (oxfmt, Prettier, ...), run by default; `--no-format` skips it |
 | `transform_null_to_optional` | ✓ globally | ~ per type, `#[typescript(optional_fields)]` |
 | Pretty-printed output | ✓ | — one line per type; use the formatter |
-| `typescript:transform` | `--path`, `--output`, `--format` | ✓ `--path` (a module), `--output`, `--format` |
+| `typescript:transform` | `--path`, `--output`, `--format` | ✓ `--path` (a module), `--output`, `--format` (formats by default), `--no-format` |
 | Relation aggregates other than counts (`_exists`, `_sum_*`) | — | — not typed |
 
 ## Development

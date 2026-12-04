@@ -23,9 +23,13 @@ pub struct TransformCommand {
     /// Write to this file instead of the configured one.
     #[arg(long)]
     pub output: Option<PathBuf>,
-    /// Run the configured formatter on the written file.
-    #[arg(long)]
+    /// Run the configured formatter on the written file. It runs by default whenever one is
+    /// configured; the flag only warns when none is.
+    #[arg(long, overrides_with = "no_format")]
     pub format: bool,
+    /// Leave the written file as ts-rs wrote it, without running the formatter.
+    #[arg(long, overrides_with = "format")]
+    pub no_format: bool,
 }
 
 #[laravel::console::command]
@@ -45,7 +49,7 @@ impl TransformCommand {
         if self.format && config.formatter.is_none() {
             console.warn("No formatter is configured: set one with `TypeScriptConfig::formatter`.");
         }
-        let format = self.format;
+        let format = !self.no_format;
         // Writing the file and running the formatter block, so they run off the async runtime.
         let written = laravel::task::spawn_blocking(move || -> laravel::Result<_> {
             let transformer = TypeScriptTransformer::new(config);

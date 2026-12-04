@@ -173,8 +173,9 @@ impl TypeScriptConfig {
         self
     }
 
-    /// A command that formats the written file, such as `["npx", "prettier", "--write"]`. The
-    /// file's path is its last argument. `typescript:transform --format` runs it.
+    /// A command that formats the written file, such as `["npx", "oxfmt"]` or
+    /// `["npx", "prettier", "--write"]`. The file's path is its last argument.
+    /// `typescript:transform` runs it after every write; `--no-format` skips it.
     #[must_use]
     pub fn formatter<I, S>(mut self, command: I) -> Self
     where
