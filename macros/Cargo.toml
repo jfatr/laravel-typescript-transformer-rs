@@ -1,0 +1,28 @@
+[package]
+name = "laravel-typescript-transformer-macros"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "The #[typescript] attribute of laravel-typescript-transformer"
+repository = "https://github.com/jfatr/laravel-typescript-transformer-rs"
+readme = "README.md"
+keywords = ["laravel", "typescript", "ts-rs", "codegen", "macros"]
+categories = ["web-programming", "development-tools::procedural-macro-helpers"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full", "extra-traits"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"

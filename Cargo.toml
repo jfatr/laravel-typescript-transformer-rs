@@ -1,0 +1,39 @@
+[package]
+name = "laravel-typescript-transformer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "TypeScript types for laravel-rust models, enums and data structs, ported from spatie/laravel-typescript-transformer"
+repository = "https://github.com/jfatr/laravel-typescript-transformer-rs"
+readme = "README.md"
+keywords = ["laravel", "typescript", "ts-rs", "codegen", "types"]
+categories = ["web-programming", "development-tools"]
+
+[workspace]
+members = ["macros"]
+
+[lib]
+name = "laravel_typescript_transformer"
+
+[dependencies]
+# Caret requirement on purpose: an exact pin (`=0.2.x`) can't be combined with apps on newer patches.
+laravel = { package = "laravel-rust", version = "0.2", default-features = false }
+laravel-typescript-transformer-macros = { version = "0.1.0", path = "macros" }
+ts-rs = { version = "12", default-features = false, features = ["serde-compat", "no-serde-warnings"] }
+inventory = "0.3"
+
+[dev-dependencies]
+laravel = { package = "laravel-rust", version = "0.2", default-features = false, features = ["database-sqlite"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+insta = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"

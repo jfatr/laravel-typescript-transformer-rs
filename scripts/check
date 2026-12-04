@@ -1,0 +1,11 @@
+#!/usr/bin/env sh
+# Every check a change must pass (AGENTS.md, rule 16).
+set -eu
+cd "$(dirname "$0")/.."
+export RUSTFLAGS="${RUSTFLAGS:--D warnings}"
+export RUSTDOCFLAGS="${RUSTDOCFLAGS:--D warnings}"
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace --all-targets
+cargo test --locked --workspace --doc
+cargo doc --locked --workspace --no-deps
