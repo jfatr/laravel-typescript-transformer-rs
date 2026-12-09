@@ -12,12 +12,12 @@ the same shapes that the backend serializes.
 
 ```toml
 [dependencies]
-laravel = { package = "laravel-rust", version = "0.2", features = ["database-sqlite"] }
+laravel = { package = "laravel-rust", version = "0.3", features = ["database-sqlite"] }
 laravel-typescript-transformer = { git = "https://github.com/jfatr/laravel-typescript-transformer-rs" }
 ```
 
-Requires Rust 1.99 and laravel-rust 0.2. The dependency on laravel-rust is a caret requirement, so it
-combines with any 0.2.x application. The crate needs no database driver of its own: models come from
+Requires Rust 1.99 and laravel-rust 0.3. The dependency on laravel-rust is a caret requirement, so it
+combines with any 0.3.x application. The crate needs no database driver of its own: models come from
 your application's `laravel` dependency.
 
 ## Example
