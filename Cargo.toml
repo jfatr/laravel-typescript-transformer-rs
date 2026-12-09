@@ -1,6 +1,6 @@
 [package]
 name = "laravel-typescript-transformer"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -17,14 +17,14 @@ members = ["macros"]
 name = "laravel_typescript_transformer"
 
 [dependencies]
-# Caret requirement on purpose: an exact pin (`=0.2.x`) can't be combined with apps on newer patches.
-laravel = { package = "laravel-rust", version = "0.2", default-features = false }
+# Caret requirement on purpose: an exact pin (`=0.3.x`) can't be combined with apps on newer patches.
+laravel = { package = "laravel-rust", version = "0.3", default-features = false }
 laravel-typescript-transformer-macros = { version = "0.1.0", path = "macros" }
 ts-rs = { version = "12", default-features = false, features = ["serde-compat", "no-serde-warnings"] }
 inventory = "0.3"
 
 [dev-dependencies]
-laravel = { package = "laravel-rust", version = "0.2", default-features = false, features = ["database-sqlite"] }
+laravel = { package = "laravel-rust", version = "0.3", default-features = false, features = ["database-sqlite"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 insta = "1"
