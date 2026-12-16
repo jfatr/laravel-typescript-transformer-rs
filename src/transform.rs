@@ -122,7 +122,7 @@ impl TypeScriptTransformer {
                     .config
                     .transformers()
                     .find_map(|transformer| transformer.transform(&definition))
-                    .unwrap_or_else(|| definition.declaration.clone());
+                    .unwrap_or(definition.declaration);
                 TransformedType {
                     rust_name: definition.rust_name,
                     name: definition.name,
@@ -360,6 +360,28 @@ fn declared_generics(declaration: &str) -> Vec<&str> {
     generics
 }
 
+/// Skip trivia between a property name, an optional question mark and its colon.
+fn skip_trivia(mut rest: &str) -> &str {
+    loop {
+        rest = rest.trim_start();
+        if let Some(comment) = rest.strip_prefix("/*") {
+            rest = comment.split_once("*/").map_or("", |(_, tail)| tail);
+        } else if let Some(comment) = rest.strip_prefix("//") {
+            rest =
+                comment.trim_start_matches(|c| !matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}'));
+        } else {
+            return rest;
+        }
+    }
+}
+
+fn member_suffix(rest: &str) -> bool {
+    let rest = skip_trivia(rest);
+    rest.strip_prefix('?')
+        .map_or(rest, skip_trivia)
+        .starts_with(':')
+}
+
 /// Replaces each type reference of `typescript` with the replacement that `replacement` returns
 /// for its identifier. Identifiers in string literals and comments, and property and parameter
 /// names, which start a member (after `{`, `,`, `;`, `(` or `readonly`) and are followed by `:` or
@@ -388,6 +410,15 @@ pub(crate) fn replace_identifiers<'a>(
                     }
                 }
             }
+            '/' if chars.peek().is_some_and(|(_, next)| *next == '/') => {
+                out.push(character);
+                for (_, next) in chars.by_ref() {
+                    out.push(next);
+                    if matches!(next, '\r' | '\n' | '\u{2028}' | '\u{2029}') {
+                        break;
+                    }
+                }
+            }
             '/' if chars.peek().is_some_and(|(_, next)| *next == '*') => {
                 out.push(character);
                 if let Some((_, star)) = chars.next() {
@@ -412,9 +443,8 @@ pub(crate) fn replace_identifiers<'a>(
                     chars.next();
                 }
                 let ident = &typescript[start..end];
-                let rest = typescript[end..].trim_start();
                 let member = matches!(previous, Token::Start | Token::Opens | Token::Readonly)
-                    && (rest.starts_with(':') || rest.starts_with("?:"));
+                    && member_suffix(&typescript[end..]);
                 if member {
                     out.push_str(ident);
                 } else {
@@ -475,6 +505,15 @@ mod tests {
         assert_eq!(
             replaced,
             "/** Money is cash */ type A = { a: string, b: \"Money\", c: Array<string>, d: MoneyBag, };"
+        );
+    }
+
+    #[test]
+    fn keeps_line_comments_and_member_names_with_trivia() {
+        let input = "type T = { // Money isn't a type here\r\n Money /* fee */ ? : Money, f: (Money // units\n : Money) => Money };";
+        assert_eq!(
+            replace_identifiers(input, |name| (name == "Money").then_some("number")),
+            "type T = { // Money isn't a type here\r\n Money /* fee */ ? : number, f: (Money // units\n : number) => number };"
         );
     }
 
