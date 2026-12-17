@@ -12,13 +12,16 @@ the same shapes that the backend serializes.
 
 ```toml
 [dependencies]
-laravel = { package = "laravel-rust", version = "0.3", features = ["database-sqlite"] }
-laravel-typescript-transformer = { git = "https://github.com/jfatr/laravel-typescript-transformer-rs" }
+laravel = { package = "laravel-rust", version = "0.4", features = ["database-sqlite"] }
+laravel-typescript-transformer = "0.3"
 ```
 
-Requires Rust 1.99 and laravel-rust 0.3. The dependency on laravel-rust is a caret requirement, so it
-combines with any 0.3.x application. The crate needs no database driver of its own: models come from
-your application's `laravel` dependency.
+Requires Rust 1.99 and laravel-rust 0.4. The dependency on laravel-rust is a caret requirement, so it
+combines with any 0.4.x application. An application still on laravel-rust 0.3 uses
+`laravel-typescript-transformer = "0.2"` (0.2.1), the last release for 0.3.
+
+The crate needs no database driver of its own: models come from your application's `laravel`
+dependency.
 
 ## Example
 
@@ -126,9 +129,10 @@ The generated type is the JSON that the value serializes to.
 | `MorphType<E>` | `string` |
 | a `db::Json` struct, `Json<T>` | its own type, `T` |
 
-A relation is optional because the model holds it only once it's loaded (`with`, `load`), its
-`_count` only after `with_count` and its `_exists` only after `with_exists`, which accept every
-relation but `#[morph_to]`. The aggregates are a second object that the model's type intersects,
+A relation is optional because the model holds it only once it's loaded (`with`, `with_where`,
+`with_required`, `load`, `load_where`, `load_missing`), its `_count` only after `with_count`,
+`with_count_where` or `load_count` and its `_exists` only after `with_exists` or `load_exists`, which
+accept every relation but `#[morph_to]`. The aggregates are a second object that the model's type intersects,
 `{ .. } & ({ posts_count?: number, .. })`, so a column may have an aggregate's name. The keys of `with_sum`, `with_max`, ... depend on the query, not the
 model, and aren't typed.
 
