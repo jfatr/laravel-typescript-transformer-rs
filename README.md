@@ -130,8 +130,9 @@ The generated type is the JSON that the value serializes to.
 | a `db::Json` struct, `Json<T>` | its own type, `T` |
 
 A relation is optional because the model holds it only once it's loaded (`with`, `with_where`,
-`with_required`, `load`, `load_where`), its `_count` only after `with_count` or `with_count_where` and
-its `_exists` only after `with_exists`, which accept every relation but `#[morph_to]`. The aggregates are a second object that the model's type intersects,
+`with_required`, `load`, `load_where`, `load_missing`), its `_count` only after `with_count`,
+`with_count_where` or `load_count` and its `_exists` only after `with_exists` or `load_exists`, which
+accept every relation but `#[morph_to]`. The aggregates are a second object that the model's type intersects,
 `{ .. } & ({ posts_count?: number, .. })`, so a column may have an aggregate's name. The keys of `with_sum`, `with_max`, ... depend on the query, not the
 model, and aren't typed.
 
