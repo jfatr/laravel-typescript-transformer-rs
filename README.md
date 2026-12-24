@@ -12,13 +12,14 @@ the same shapes that the backend serializes.
 
 ```toml
 [dependencies]
-laravel = { package = "laravel-rust", version = "0.4", features = ["database-sqlite"] }
-laravel-typescript-transformer = "0.3"
+laravel = { package = "laravel-rust", version = "0.5", features = ["database-sqlite"] }
+laravel-typescript-transformer = "0.4"
 ```
 
-Requires Rust 1.99 and laravel-rust 0.4. The dependency on laravel-rust is a caret requirement, so it
-combines with any 0.4.x application. An application still on laravel-rust 0.3 uses
-`laravel-typescript-transformer = "0.2"` (0.2.1), the last release for 0.3.
+Requires Rust 1.99 and laravel-rust 0.5. The dependency on laravel-rust is a caret requirement, so it
+combines with any 0.5.x application. An application still on laravel-rust 0.4 uses
+`laravel-typescript-transformer = "0.3"`, and one on 0.3 uses `"0.2"` (0.2.1). laravel-rust 0.5
+serializes models as 0.4 does, so the upgrade doesn't change the generated file.
 
 The crate needs no database driver of its own: models come from your application's `laravel`
 dependency.
@@ -128,6 +129,7 @@ The generated type is the JSON that the value serializes to.
 | `#[belongs_to_many]`, `#[morph_to_many]`, `#[morphed_by_many]` of `M` with join row `J` | `name?: Array<M & { join: J }>`, `name_count?: number`, `name_exists?: boolean` |
 | `MorphType<E>` | `string` |
 | a `db::Json` struct, `Json<T>` | its own type, `T` |
+| `#[embed]` of a `db::Embed` struct `T` | `T`, an object under the field's name |
 
 A relation is optional because the model holds it only once it's loaded (`with`, `with_where`,
 `with_required`, `load`, `load_where`, `load_missing`), its `_count` only after `with_count`,
@@ -159,7 +161,9 @@ defaults to `bigint`. `TypeScriptConfig::large_int("bigint")` switches back.
 
 **Dependencies.** A marked type's field types must implement `ts_rs::TS`: mark them with
 `#[typescript]` as well, or derive `TS` yourself. The types it uses are written to the file even when
-no `#[typescript]` marks them, so the file is always complete.
+no `#[typescript]` marks them, so the file is always complete. A field of another crate's type that
+doesn't implement `TS`, such as `laravel::ai`'s `ConversationId` or `Embedding`, takes
+`#[typescript(type = "..")]`.
 
 ### Attribute options
 
