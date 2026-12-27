@@ -12,14 +12,16 @@ the same shapes that the backend serializes.
 
 ```toml
 [dependencies]
-laravel = { package = "laravel-rust", version = "0.5", features = ["database-sqlite"] }
-laravel-typescript-transformer = "0.4"
+laravel = { package = "laravel-rust", version = "0.7", features = ["database-sqlite"] }
+laravel-typescript-transformer = "0.5"
 ```
 
-Requires Rust 1.99 and laravel-rust 0.5. The dependency on laravel-rust is a caret requirement, so it
-combines with any 0.5.x application. An application still on laravel-rust 0.4 uses
+For Laravel Rust 0.5 applications, keep `laravel-typescript-transformer` on the 0.4.x series.
+
+Requires Rust 1.99 and laravel-rust 0.7. The dependency on laravel-rust is a caret requirement, so it
+combines with any 0.7.x application. An application still on laravel-rust 0.4 uses
 `laravel-typescript-transformer = "0.3"`, and one on 0.3 uses `"0.2"` (0.2.1). laravel-rust 0.5
-serializes models as 0.4 does, so the upgrade doesn't change the generated file.
+serializes models as 0.4 does, so that upgrade doesn't change the generated file.
 
 The crate needs no database driver of its own: models come from your application's `laravel`
 dependency.
